@@ -1,0 +1,11 @@
+anthropic
+openai
+python-dotenv
+openpyxl
+requests
+airtable-python-wrapper
+flask
+weasyprint
+fpdf2
+numpy
+pandas
