@@ -118,21 +118,30 @@ class OpsManager:
 
         return context
 
-    def run_agent(self, agent_name: str, task: str) -> str:
+    async def run_agent(self, agent_name: str, task: str) -> str:
         """Run a sub-agent with task and context."""
         context = self.get_context_for_agent(agent_name)
 
         # Dynamically import the agent module
         try:
+            # We use a wrapper to run the potentially synchronous agent in a thread
+            import asyncio
             module = importlib.import_module(f"agents.{agent_name}_agent")
-            result = module.run(task, context)
+            
+            # If the agent has an async run, use it, otherwise run in executor
+            if asyncio.iscoroutinefunction(module.run):
+                result = await module.run(task, context)
+            else:
+                loop = asyncio.get_running_loop()
+                result = await loop.run_in_executor(None, module.run, task, context)
+            
             return result
         except ModuleNotFoundError:
             return f"[ERROR] Agent module 'agents.{agent_name}_agent' not found."
         except Exception as e:
             return f"[ERROR] Agent '{agent_name}' failed: {str(e)}"
 
-    def handle_task(self, task: str) -> str:
+    async def handle_task(self, task: str) -> str:
         """Route and execute a task through the appropriate agent(s)."""
         print(f"\n[ops_manager] Routing task: {task[:80]}...")
 
@@ -140,17 +149,19 @@ class OpsManager:
         print(f"[ops_manager] Routed to: {', '.join(agents)}")
 
         if agents == ["ops_manager"]:
-            return self._handle_directly(task)
+            return await self._handle_directly(task)
+
+        import asyncio
+        tasks = [self.run_agent(agent_name, task) for agent_name in agents]
+        agent_results = await asyncio.gather(*tasks)
 
         results = []
-        for agent_name in agents:
-            print(f"[ops_manager] Running {agent_name}...")
-            result = self.run_agent(agent_name, task)
+        for agent_name, result in zip(agents, agent_results):
             results.append(f"=== {agent_name} ===\n{result}")
 
         return "\n\n".join(results)
 
-    def _handle_directly(self, task: str) -> str:
+    async def _handle_directly(self, task: str) -> str:
         """Handle tasks that don't map to a specific agent."""
         context = self.load_memory("bh_context.md")
 
@@ -163,35 +174,41 @@ class OpsManager:
         )
         return response
 
-    def morning_briefing(self) -> str:
+    async def morning_briefing(self) -> str:
         """Run morning briefing on startup."""
         print("\n" + "=" * 50)
         print("BH LAND GROUP — OPERATIONS MANAGER")
         print("=" * 50)
         print("Running morning briefing...\n")
 
-        result = self.run_agent("morning_briefing", "Generate today's morning briefing")
+        result = await self.run_agent("morning_briefing", "Generate today's morning briefing")
         print(result)
         return result
 
-    def interactive_loop(self):
+    async def interactive_loop(self):
         """Main interactive loop."""
-        self.morning_briefing()
+        await self.morning_briefing()
 
         print("\n" + "=" * 50)
         print("Ready for tasks. Type 'quit' to exit.")
         print("=" * 50 + "\n")
 
+        import asyncio
+        loop = asyncio.get_running_loop()
+
         while True:
             try:
-                task = input("Aaron > ").strip()
+                # Use executor for input to avoid blocking the event loop
+                task = await loop.run_in_executor(None, input, "Aaron > ")
+                task = task.strip()
+                
                 if not task:
                     continue
                 if task.lower() in ("quit", "exit", "q"):
                     print("Shutting down. Good hunting.")
                     break
 
-                result = self.handle_task(task)
+                result = await self.handle_task(task)
                 print(f"\n{result}\n")
 
             except KeyboardInterrupt:
@@ -201,17 +218,25 @@ class OpsManager:
                 print(f"\n[ERROR] {str(e)}\n")
 
 
-def main():
+async def async_main():
     manager = OpsManager()
 
     if len(sys.argv) > 1:
         # Single task mode
         task = " ".join(sys.argv[1:])
-        result = manager.handle_task(task)
+        result = await manager.handle_task(task)
         print(result)
     else:
         # Interactive mode with morning briefing
-        manager.interactive_loop()
+        await manager.interactive_loop()
+
+
+def main():
+    import asyncio
+    try:
+        asyncio.run(async_main())
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
